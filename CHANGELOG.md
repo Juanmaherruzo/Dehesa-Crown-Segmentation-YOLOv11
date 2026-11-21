@@ -18,7 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`crown-dataset`** (`crown_detector.dataset.LidarLabelDatasetBuilder`) builds a
   YOLO segmentation dataset from LiDAR crown polygons and an orthophoto:
   - fixed classes `holm_oak`, `olive` and `shrub`, with shrub patches taken from
-    the CHM between 0.5 and 2.5 m outside every crown;
+    the CHM outside every crown, from 0.5 m up to a ceiling that defaults to the
+    tree class's canopy threshold (2.5 m for holm oak, 1.0 m for olive), so a
+    young olive tree is never labelled as shrub;
   - a balanced spatial block split;
   - hole-free, simplified polygons;
   - a share of label-free tiles kept as negatives;

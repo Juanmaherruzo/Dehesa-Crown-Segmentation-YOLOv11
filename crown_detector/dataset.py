@@ -9,7 +9,8 @@ segmentation model can be trained without drawing a single crown by hand.
   of low vegetation. Shrubs matter because in RGB they look like small crowns:
   a model shown unlabelled shrubs as background learns contradictory examples.
   When a CHM is supplied, shrub patches are its pixels between ``shrub_min_m``
-  and ``shrub_max_m`` that are not inside a tree crown.
+  and the shrub ceiling (by default the tree class's canopy threshold: 2.5 m for
+  holm oak, 1.0 m for olive) that are not inside a tree crown.
 * **Splits are spatial.** Tiles are grouped into square blocks; the blocks are
   shuffled reproducibly from the seed and dealt to train, validation and test
   until each split holds its share of tiles, so a block never straddles two
@@ -56,6 +57,9 @@ CLASSES = ("holm_oak", "olive", "shrub")
 """Class names, in label-index order. Never reorder: merged datasets rely on it."""
 
 TREE_CLASSES = ("holm_oak", "olive")
+SHRUB_CEILING_M = {"holm_oak": 2.5, "olive": 1.0}
+"""Default shrub ceiling per tree class: the canopy threshold of the LiDAR
+kernels, so that a young tree above it is never labelled as shrub."""
 SPLITS = ("train", "val", "test")
 _MANIFEST_FIELDS = (
     "stem",
@@ -91,7 +95,9 @@ class DatasetConfig:
         shrub_min_area_m2: Smallest shrub patch kept as a label.
         negative_fraction: Share of label-free tiles kept as negatives.
         shrub_min_m: Lowest canopy height counted as shrub.
-        shrub_max_m: Height from which vegetation is tree, not shrub.
+        shrub_max_m: Height from which vegetation is tree, not shrub
+            (``None``: the canopy threshold of the tree class, see
+            :data:`SHRUB_CEILING_M`).
         prefix: Prefix of the tile file names (default: the image file stem),
             which keeps tiles from different sources apart in one dataset.
     """
@@ -111,7 +117,7 @@ class DatasetConfig:
     shrub_min_area_m2: float = 4.0
     negative_fraction: float = 0.1
     shrub_min_m: float = 0.5
-    shrub_max_m: float = 2.5
+    shrub_max_m: float | None = None
     prefix: str | None = None
 
     def __post_init__(self) -> None:
@@ -128,8 +134,15 @@ class DatasetConfig:
             )
         if not 0.0 <= self.negative_fraction <= 1.0:
             raise ValueError("negative_fraction must lie in [0, 1]")
-        if self.shrub_max_m <= self.shrub_min_m:
+        if self.shrub_ceiling_m <= self.shrub_min_m:
             raise ValueError("shrub_max_m must exceed shrub_min_m")
+
+    @property
+    def shrub_ceiling_m(self) -> float:
+        """Shrub ceiling in metres: explicit, or the tree class default."""
+        if self.shrub_max_m is not None:
+            return self.shrub_max_m
+        return SHRUB_CEILING_M[self.tree_class]
 
 
 @dataclass(frozen=True)
@@ -267,7 +280,7 @@ class LidarLabelDatasetBuilder:
         """Shrub patches of the CHM inside the tile, outside every tree crown."""
         cfg = self.config
         heights, transform = self._read_clipped(chm, tile.bounds)
-        low = (heights >= cfg.shrub_min_m) & (heights < cfg.shrub_max_m)
+        low = (heights >= cfg.shrub_min_m) & (heights < cfg.shrub_ceiling_m)
         if not crowns.empty and low.any():
             in_crown = rasterize(
                 ((g, 1) for g in crowns.to_numpy()),
@@ -489,6 +502,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--negatives", type=float, default=0.1)
     parser.add_argument("--prefix", default=None)
+    parser.add_argument("--shrub-min-m", type=float, default=0.5)
+    parser.add_argument(
+        "--shrub-max-m",
+        type=float,
+        default=None,
+        help="Shrub ceiling (default: 2.5 m for holm_oak, 1.0 m for olive)",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
@@ -506,6 +526,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
             negative_fraction=args.negatives,
             prefix=args.prefix,
+            shrub_min_m=args.shrub_min_m,
+            shrub_max_m=args.shrub_max_m,
         )
         LidarLabelDatasetBuilder(cfg).build()
     except (OSError, ValueError) as exc:

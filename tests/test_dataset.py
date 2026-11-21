@@ -270,3 +270,15 @@ def test_cli_builds_a_dataset(tmp_path: Path) -> None:
         )
         == 1
     )
+
+
+def test_shrub_ceiling_follows_the_tree_class(tmp_path: Path) -> None:
+    oak = _config(tmp_path, out="oak")
+    olive = _config(tmp_path, out="olive", tree_class="olive")
+    explicit = _config(tmp_path, out="x", tree_class="olive", shrub_max_m=2.0)
+    assert oak.shrub_ceiling_m == 2.5
+    assert olive.shrub_ceiling_m == 1.0
+    assert explicit.shrub_ceiling_m == 2.0
+    # The 1.5 m patch is shrub under holm oak but young-tree height for olive.
+    assert LidarLabelDatasetBuilder(oak).build().instances["shrub"] > 0
+    assert LidarLabelDatasetBuilder(olive).build().instances["shrub"] == 0

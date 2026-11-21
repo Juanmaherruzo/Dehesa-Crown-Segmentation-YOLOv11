@@ -125,7 +125,8 @@ the labels of orthophoto tiles of the same area.
 #    the latest mosaic, or any year from 2004 to 2024 with --layer pnoa-YYYY)
 crown-fetch-ortho --like CHM.tif --layer pnoa-latest --resolution 0.25   --output ortho.tif
 
-# 2. Cut labelled tiles: crowns as trees, CHM patches of 0.5-2.5 m as shrubs
+# 2. Cut labelled tiles: crowns as trees, low CHM patches as shrubs (below
+#    2.5 m for holm oak, 1.0 m for olive: the canopy threshold of each class)
 crown-dataset --image ortho.tif --crowns trees.gpkg --chm CHM.tif   --tree-class holm_oak --output datasets/crowns
 
 #    A second source (another area, or olive groves) appends to the same dataset
