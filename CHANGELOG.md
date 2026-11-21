@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-21
+
+### Added
+- **`crown-fetch-ortho`** (`crown_detector.wms.WMSOrthoFetcher`) downloads a
+  bounding box of any WMS layer into a tiled GeoTIFF. The box is snapped to the
+  requested resolution and split into chunks within the server's size limit.
+  Chunks are fetched concurrently with retries, decoded and written in the main
+  thread (rasterio datasets and the warnings filter are not thread-safe), and
+  server exception reports and wrongly sized images raise `WMSError`. The Spanish
+  PNOA latest mosaic and the yearly 2004-2024 archive are preconfigured.
+- **`crown-dataset`** (`crown_detector.dataset.LidarLabelDatasetBuilder`) builds a
+  YOLO segmentation dataset from LiDAR crown polygons and an orthophoto:
+  - fixed classes `holm_oak`, `olive` and `shrub`, with shrub patches taken from
+    the CHM between 0.5 and 2.5 m outside every crown;
+  - a balanced spatial block split;
+  - hole-free, simplified polygons;
+  - a share of label-free tiles kept as negatives;
+  - append mode with per-source prefixes;
+  - a `tiles.csv` manifest;
+  - a portable `data.yaml`.
+- **`crown-train`** (`crown_detector.train`) trains with aerial-imagery defaults
+  (vertical flips, `max_det=1000`, seeded and deterministic) and records the
+  arguments in `run_config.json`. With `--write-cfg` it writes them as an
+  Ultralytics cfg file with POSIX paths, so a cfg written on Windows runs on Linux.
+
+### Fixed
+- The package `__version__` had stayed at 0.1.0 when the project moved to 0.2.0.
+  Both are now 0.3.0.
+
 ## [0.2.0] - 2026-08-11
 
 ### Fixed

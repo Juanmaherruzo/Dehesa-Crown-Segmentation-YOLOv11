@@ -77,7 +77,7 @@ uv venv && uv pip install -e ".[dev]"
 
 ## Usage
 
-Installing the package exposes two console commands:
+Installing the package exposes five console commands: two for inference, below, and three for building training data (see *Training data from airborne LiDAR*):
 
 ```bash
 # Detect crowns in an orthophoto and export a GeoPackage
@@ -111,6 +111,54 @@ capped at 2 to keep a 4 GB laptop GPU inside its budget. Raise it explicitly
 reported in the inventory summary as a coverage percentage; `crown-detect` exits
 non-zero if any tile was lost. A stem count from a run that dropped tiles is a
 lower bound, and the tool says so rather than reporting success.
+
+## Training data from airborne LiDAR
+
+Hand-drawn crowns are the bottleneck of any crown segmenter. Three more commands
+build the training set **from airborne LiDAR instead**: crowns delineated on a
+canopy height model (for example with
+[LiDAR-Carbon-Stock](https://github.com/Juanmaherruzo/LiDAR-Carbon-Stock)) become
+the labels of orthophoto tiles of the same area.
+
+```bash
+# 1. Fetch the orthophoto over the LiDAR extent (Spanish PNOA via the IGN WMS:
+#    the latest mosaic, or any year from 2004 to 2024 with --layer pnoa-YYYY)
+crown-fetch-ortho --like CHM.tif --layer pnoa-latest --resolution 0.25   --output ortho.tif
+
+# 2. Cut labelled tiles: crowns as trees, CHM patches of 0.5-2.5 m as shrubs
+crown-dataset --image ortho.tif --crowns trees.gpkg --chm CHM.tif   --tree-class holm_oak --output datasets/crowns
+
+#    A second source (another area, or olive groves) appends to the same dataset
+crown-dataset --image ortho_olive.tif --crowns trees_olive.gpkg --chm CHM_olive.tif   --tree-class olive --output datasets/crowns --prefix olivar
+
+# 3. Train with aerial-imagery defaults, or write them as a cfg for another machine
+crown-train --data datasets/crowns/data.yaml --model yolo26s-seg.pt
+crown-train --data /content/crowns/data.yaml --write-cfg crowns.yaml
+#    ...then, on that machine: yolo cfg=crowns.yaml
+```
+
+**Classes are fixed** (`0 holm_oak`, `1 olive`, `2 shrub`), so datasets from
+different sources merge safely.
+- **Why shrubs are labelled.** In RGB, shrubs and small crowns look alike: on the
+  first study area, mean pixel luminance was 83 over tree crowns, 81 over shrubs and
+  117 over bare ground. Left unlabelled, shrubs would teach the model to call some
+  crowns background. LiDAR height separates them, so the image model can learn the
+  difference.
+- **Splits are spatial.** Whole blocks of tiles are dealt to train, validation and
+  test, so no evaluation tile sits next to a training tile of the same block.
+- **Polygons have no holes.** A YOLO polygon cannot represent one, so a shrub patch
+  wrapped around a crown would otherwise cover it. Patches are cut into hole-free
+  pieces.
+- **Registration.** Check it before trusting the labels. On the first area, phase
+  correlation between the LiDAR canopy and the orthophoto found offsets of 0-1 m in
+  every quadrant.
+
+**`crown-train` differs from the Ultralytics defaults** in three ways:
+- vertical flips, which are as valid as horizontal ones in nadir views;
+- `max_det=1000`, because dense shrubland tiles hold several hundred instances and
+  the default cap of 300 would silently truncate validation;
+- a seeded, deterministic run, whose merged arguments are saved as
+  `run_config.json`.
 
 ---
 

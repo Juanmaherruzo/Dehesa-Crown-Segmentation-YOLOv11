@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dehesa-crown-segmentation"
-version = "0.2.0"
+version = "0.3.0"
 description = "Tree crown detection over orthophotos with a YOLOv11 segmentation model"
 authors = [{ name = "Juan Manuel Herruzo", email = "juanmherruzo@gmail.com" }]
 license = { text = "MIT" }
@@ -34,6 +34,7 @@ crown-detect = "crown_detector.cli:main"
 crown-indices = "crown_detector.indices:main"
 crown-dataset = "crown_detector.dataset:main"
 crown-fetch-ortho = "crown_detector.wms:main"
+crown-train = "crown_detector.train:main"
 
 [project.urls]
 Repository = "https://github.com/Juanmaherruzo/Dehesa-Crown-Segmentation-YOLOv11"
