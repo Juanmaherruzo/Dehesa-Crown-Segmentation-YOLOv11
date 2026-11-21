@@ -32,6 +32,8 @@ dev = [
 [project.scripts]
 crown-detect = "crown_detector.cli:main"
 crown-indices = "crown_detector.indices:main"
+crown-dataset = "crown_detector.dataset:main"
+crown-fetch-ortho = "crown_detector.wms:main"
 
 [project.urls]
 Repository = "https://github.com/Juanmaherruzo/Dehesa-Crown-Segmentation-YOLOv11"
@@ -79,5 +81,11 @@ show_missing = true
 skip_covered = true
 
 [tool.pytest.ini_options]
+filterwarnings = [
+    # Dataset tiles are PNGs without georeferencing, by design.
+    "ignore::rasterio.errors.NotGeoreferencedWarning",
+    # rasterio 1.5 still reshapes arrays in place, which NumPy 2.5 deprecates.
+    "ignore:Setting the shape on a NumPy array:DeprecationWarning",
+]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
