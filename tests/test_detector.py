@@ -22,6 +22,7 @@ import pytest
 
 from crown_detector import detector as detector_module
 from crown_detector.detector import CrownDetectionEngine
+from crown_detector.tiling import CoreWindow, TileWindow
 
 
 class _FakeYOLO:
@@ -86,8 +87,9 @@ def test_failed_tiles_are_counted_not_swallowed(
 
     monkeypatch.setattr(engine, "_read_tile", boom)
 
+    tile = TileWindow(0, 0, 64, 64, CoreWindow(0, 0, 64, 64))
     result = engine._process_single_tile(
-        Path("nonexistent.tif"), 0, 0, 64, 64, detector_module.Affine.identity()
+        Path("nonexistent.tif"), tile, detector_module.Affine.identity()
     )
     assert result == []
     assert engine._tiles_failed == 1
@@ -274,3 +276,62 @@ def test_tiles_reach_the_model_as_bgr_with_a_high_max_det(
     assert engine._infer_tile(rgb) is None
     assert seen["image"][0, 0].tolist() == [10, 0, 200]  # blue, green, red
     assert seen["kwargs"]["max_det"] == CrownDetectionEngine.MAX_DET >= 1000
+
+
+def test_a_crown_in_the_overlap_is_reported_once_and_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overlapping tiles must not yield duplicates or half crowns.
+
+    One dark 21 px square straddles three tiles of a row: one holds it whole,
+    the other two see only a fragment cut by their edge. A stand-in model
+    "detects" whatever dark pixels a tile holds, fragments included, as a real
+    model does. Only the tile owning the centroid may report it.
+    """
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    pixels = np.full((3, 200, 200), 200, dtype=np.uint8)
+    pixels[:, 85:106, 85:106] = 10  # 21 x 21 px crown centred at (95, 95)
+    raster = tmp_path / "ortho.tif"
+    profile = {
+        "driver": "GTiff",
+        "width": 200,
+        "height": 200,
+        "count": 3,
+        "dtype": "uint8",
+        "transform": from_origin(300000.0, 4100000.0, 0.25, 0.25),
+    }
+    with rasterio.open(raster, "w", **profile) as dst:
+        dst.write(pixels)
+
+    def dark_square(tile_img: Any) -> list[detector_module.TileMask] | None:
+        rows, cols = np.nonzero(tile_img[..., 0] < 50)
+        if len(rows) == 0:
+            return None
+        x0, x1 = cols.min(), cols.max() + 1
+        y0, y1 = rows.min(), rows.max() + 1
+        xy = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=float)
+        return [detector_module.TileMask(xy, 0, 0.9)]
+
+    # tiles start at 0, 60 and 100 on each axis (stride 60, last one flush)
+    engine = _engine(n_workers=1, tile_size=100, overlap=40, min_diameter_m=0.0)
+    monkeypatch.setattr(engine, "_infer_tile", dark_square)
+    gdf, meta = engine.detect(raster)
+
+    assert meta["n_tiles"] == 9
+    assert len(gdf) == 1
+    assert gdf.geometry.iloc[0].area == pytest.approx(21 * 21 * 0.0625)
+
+
+def test_model_input_size_comes_from_the_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """640 px tiles of a model trained at imgsz 1024 must be fed at 1024."""
+    assert _engine().imgsz == _engine().tile_size  # no checkpoint info
+    monkeypatch.setattr(
+        _FakeYOLO, "ckpt", {"train_args": {"imgsz": 1024}}, raising=False
+    )
+    assert _engine().imgsz == 1024
+    assert _engine(imgsz=800).imgsz == 800

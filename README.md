@@ -18,7 +18,7 @@ Instance segmentation of individual tree crowns in Mediterranean Dehesa ecosyste
 | **Out-of-core tiling** | Sliding-window sampler handles orthophotos of any size without loading the full image into RAM |
 | **Instance segmentation** | YOLOv11n-seg produces a pixel-level mask for each individual crown |
 | **Georeferencing** | Affine transform maps pixel masks to real-world CRS polygons, preserving the raster's coordinate reference system |
-| **Spatial NMS** | Vectorised IoU-based duplicate suppression across tile boundaries using geopandas spatial join |
+| **Seamless stitching** | Overlapping tiles whose cores partition the image: each crown is kept once, by the tile that holds it whole; a spatial NMS removes any residual duplicate |
 | **Per-tree biometrics** | Crown area (m²), estimated diameter (m), centroid coordinates (X/Y) |
 | **Stand-level metrics** | Tree density (stems/ha), Fractional Canopy Cover (%), diameter statistics |
 | **GIS export** | GeoPackage (.gpkg) compatible with QGIS and ArcGIS |
@@ -31,15 +31,16 @@ Instance segmentation of individual tree crowns in Mediterranean Dehesa ecosyste
 Orthophoto (.tif)
       │
       ▼
- TilingSampler ──► 960×960 px windows (configurable overlap)
+ TilingSampler ──► 640×640 px windows, 100 px overlap, one core per tile
       │
       ▼
  CrownDetectionEngine  ←── YOLOv11n-seg weights
-      │  per tile: read → infer → mask-to-polygon (affine)
+      │  per tile: read → infer at the training imgsz → mask-to-polygon
+      │  (affine) → keep the crowns whose centroid lies in the tile core
       │  parallel threads, each with its own rasterio handle
       │
       ▼
- Vectorised NMS  (spatial join + IoU threshold)
+ Vectorised NMS  (safety net: spatial join + IoU threshold)
       │
       ▼
  InventoryReporter
@@ -91,10 +92,11 @@ Key `crown-detect` options and their effect:
 
 | Flag | Default | Notes |
 | :--- | :---: | :--- |
-| `--tile-size` | `960` | Must match the model training image size |
-| `--overlap` | `200` | Larger overlap → fewer missed edge crowns, more NMS work |
+| `--tile-size` | `640` | Pixels read per tile: use the tile size of the training dataset (`960` for the `Nano_3_960` model) |
+| `--overlap` | `100` | Crowns narrower than this (100 px = 25 m at 0.25 m) are never split or duplicated |
+| `--imgsz` | from the model | Model input size; by default the `imgsz` the checkpoint was trained with |
 | `--conf` | `0.50` | Lower → more detections, more false positives |
-| `--nms-iou` | `0.40` | IoU above this → duplicate, keep the larger polygon |
+| `--nms-iou` | `0.40` | Safety net after stitching: IoU above this → duplicate, keep the larger polygon |
 | `--min-diameter` | `3.0` | Hard filter: discard crowns narrower than this (m) |
 | `--workers` | `-1` | Parallel threads (`-1` = one per core, capped at 2 on CUDA) |
 

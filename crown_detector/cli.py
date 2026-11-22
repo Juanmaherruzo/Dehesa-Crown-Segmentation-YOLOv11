@@ -11,7 +11,7 @@ from crown_detector.reporter import InventoryReporter
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Detect tree crowns in an orthophoto with a YOLOv11 model."
+        description="Detect tree crowns in an orthophoto with YOLO segmentation."
     )
     parser.add_argument("--image", type=Path, required=True, help="Input GeoTIFF")
     parser.add_argument(
@@ -24,7 +24,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     # apart and hand users different inventories from the same orthophoto.
     defaults = inspect.signature(CrownDetectionEngine.__init__).parameters
     parser.add_argument("--tile-size", type=int, default=defaults["tile_size"].default)
-    parser.add_argument("--overlap", type=int, default=defaults["overlap"].default)
+    parser.add_argument(
+        "--overlap",
+        type=int,
+        default=defaults["overlap"].default,
+        help="Tile overlap in px; crowns narrower than it are never split",
+    )
+    parser.add_argument(
+        "--imgsz",
+        type=int,
+        default=None,
+        help="Model input size (default: the one the model was trained with)",
+    )
     parser.add_argument(
         "--conf", type=float, default=defaults["conf_threshold"].default
     )
@@ -68,6 +79,7 @@ def main() -> int:
         min_diameter_m=args.min_diameter,
         n_workers=args.workers,
         flush_every=args.flush_every,
+        imgsz=args.imgsz,
     )
     gdf_crowns, meta = engine.detect(args.image)
     InventoryReporter.compute_statistics(gdf_crowns, meta, args.output)

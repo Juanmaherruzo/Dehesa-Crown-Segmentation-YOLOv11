@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Tile stitching without duplicates or half crowns.** Inference tiles overlap
+  and each owns a *core*; the cores partition the orthophoto, with each boundary
+  in the middle of an overlap. A tile keeps only the detections whose centroid
+  falls in its core, so a crown seen by several tiles is reported once, by a
+  tile that holds it whole when it is narrower than the overlap. The crown
+  fragments cut by a tile edge go with the tiles that do not own them. Before,
+  only an IoU > 0.40 NMS merged tiles, which let a small fragment of a crown
+  (IoU < 0.40 with the whole crown) survive as an extra, half tree. The spatial
+  NMS stays as a safety net.
+- The last tile of a row or column is shifted back inside the image instead of
+  being clipped, so every tile is full size.
+- `crown-detect` defaults: `--tile-size 640` (the tile size of the LiDAR-labelled
+  datasets) and `--overlap 100` (25 m at 0.25 m, wider than the largest crown
+  seen, 19 m). Use `--tile-size 960` for the older `Nano_3_960` model.
+
+### Added
+- `--imgsz` / `CrownDetectionEngine(imgsz=...)`: the model input size. It
+  defaults to the `imgsz` the checkpoint was trained with. Before, tiles were
+  passed at `tile_size`, so a model trained on 640 px tiles upsampled to 1024
+  saw every crown at 0.6 times its training scale.
+
 ## [0.4.0] - 2026-11-22
 
 ### Added

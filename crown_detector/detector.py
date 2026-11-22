@@ -1,4 +1,4 @@
-"""Parallel tile-based tree crown detector using a YOLOv11 segmentation model."""
+"""Parallel tile-based tree crown detector using a YOLO segmentation model."""
 
 import logging
 import multiprocessing
@@ -19,7 +19,7 @@ from shapely.geometry import Polygon
 from ultralytics import YOLO  # type: ignore[attr-defined]  # not re-exported in __all__
 
 from crown_detector import geometry
-from crown_detector.tiling import TilingSampler
+from crown_detector.tiling import TileWindow, TilingSampler
 
 try:
     import torch
@@ -53,8 +53,21 @@ class CrownDetectionEngine:
 
     The raster is read out-of-core via rasterio windows and inferred in a thread
     pool (I/O-bound reads + GPU inference favour threads over processes). Masks
-    are converted to georeferenced polygons, de-duplicated with spatial NMS and
-    filtered by minimum crown diameter.
+    are converted to georeferenced polygons and filtered by minimum crown
+    diameter.
+
+    Stitching. Tiles overlap by ``overlap`` pixels and each one keeps only the
+    detections whose centroid falls in its core (see
+    :mod:`crown_detector.tiling`). The cores partition the orthophoto, so a
+    crown seen by two tiles is reported once, by a tile that holds it whole as
+    long as its radius is below half the overlap; the crown fragments cut by a
+    tile edge are discarded with the tile that does not own them. A spatial NMS
+    then removes any residual duplicate.
+
+    Scale. Tiles are passed at the input size the model was trained with
+    (``imgsz`` from the checkpoint, unless given): a model trained on 640 px
+    tiles upsampled to 1024 must see 640 px tiles upsampled to 1024 again, or
+    every crown reaches it at a scale it never saw.
 
     Threading. An Ultralytics ``YOLO`` predictor carries mutable per-call state,
     so a single instance shared across worker threads can interleave and return
@@ -83,13 +96,14 @@ class CrownDetectionEngine:
     def __init__(
         self,
         model_path: Path,
-        tile_size: int = 960,
-        overlap: int = 200,
+        tile_size: int = 640,
+        overlap: int = 100,
         conf_threshold: float = 0.50,
         nms_iou_thresh: float = 0.40,
         min_diameter_m: float = 3.0,
         n_workers: int = -1,
         flush_every: int = 20,
+        imgsz: int | None = None,
     ) -> None:
         self.model_path = Path(model_path)
         self.tile_size = tile_size
@@ -112,6 +126,24 @@ class CrownDetectionEngine:
         logger.info("Loading YOLO model: %s...", self.model_path.name)
         # Load once up front so a bad path fails here rather than inside a worker.
         self._build_model()
+        self.imgsz = imgsz if imgsz is not None else self._trained_imgsz()
+        logger.info(
+            "Tiles of %d px (overlap %d) passed to the model at imgsz %d",
+            self.tile_size,
+            self.overlap,
+            self.imgsz,
+        )
+
+    def _trained_imgsz(self) -> int:
+        """Input size the checkpoint was trained with (``tile_size`` if unknown)."""
+        ckpt = getattr(self.model, "ckpt", None)
+        train_args = ckpt.get("train_args", {}) if isinstance(ckpt, dict) else {}
+        value = train_args.get("imgsz") if isinstance(train_args, dict) else None
+        if isinstance(value, int) and value > 0:
+            return value
+        if isinstance(value, (list, tuple)) and value and isinstance(value[0], int):
+            return int(max(value))
+        return self.tile_size
 
     def _default_workers(self, requested: int) -> int:
         """Resolve the worker count, capping GPU runs to bound VRAM use."""
@@ -173,7 +205,7 @@ class CrownDetectionEngine:
         bgr = np.ascontiguousarray(tile_img[..., ::-1])
         results = self.model.predict(
             bgr,
-            imgsz=self.tile_size,
+            imgsz=self.imgsz,
             conf=self.conf_threshold,
             max_det=self.MAX_DET,
             device=self.device,
@@ -190,16 +222,20 @@ class CrownDetectionEngine:
             if len(xy) >= 3
         ]
 
+    @staticmethod
+    def _owned(polygon: Polygon, tile: TileWindow, affine_transform: Affine) -> bool:
+        """Whether the tile's core holds the centroid of a georeferenced crown."""
+        centroid = polygon.centroid
+        col, row = ~affine_transform * (centroid.x, centroid.y)
+        return tile.core.owns(col, row)
+
     def _process_single_tile(
         self,
         image_path: Path,
-        col_off: int,
-        row_off: int,
-        tile_w: int,
-        tile_h: int,
+        tile: TileWindow,
         affine_transform: Affine,
     ) -> list[Detection]:
-        """Read, infer and convert one tile to detections; never raises.
+        """Read, infer and convert one tile to the detections it owns; never raises.
 
         A failure here is real data loss — the crowns in that tile are missing
         from the inventory — so it is counted and logged at ``WARNING`` rather
@@ -207,9 +243,12 @@ class CrownDetectionEngine:
         singled out, because on a small GPU it is the likely cause and the fix
         (fewer workers, smaller tiles) is actionable.
         """
+        col_off, row_off = tile.col_off, tile.row_off
         try:
             with rasterio.open(image_path) as src:
-                tile_img = self._read_tile(src, col_off, row_off, tile_w, tile_h)
+                tile_img = self._read_tile(
+                    src, col_off, row_off, tile.width, tile.height
+                )
             masks = self._infer_tile(tile_img)
             if masks is None:
                 return []
@@ -222,6 +261,7 @@ class CrownDetectionEngine:
                     for poly in geometry.masks_to_polygons(
                         [mask.xy], col_off, row_off, affine_transform
                     )
+                    if self._owned(poly, tile, affine_transform)
                 )
             return detections
         except (OSError, ValueError, RuntimeError) as exc:
@@ -320,13 +360,8 @@ class CrownDetectionEngine:
                     crs=crs,
                 )
 
-            def process_tile_task(
-                tile_args: tuple[int, int, int, int],
-            ) -> list[Detection]:
-                col_off, row_off, tile_w, tile_h = tile_args
-                return self._process_single_tile(
-                    path, col_off, row_off, tile_w, tile_h, affine
-                )
+            def process_tile_task(tile: TileWindow) -> list[Detection]:
+                return self._process_single_tile(path, tile, affine)
 
             with ThreadPoolExecutor(max_workers=self.n_workers) as executor:
                 futures = {
