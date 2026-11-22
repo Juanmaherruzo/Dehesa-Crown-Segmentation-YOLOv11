@@ -91,6 +91,10 @@ class EvaluationConfig:
         max_distance_m: Largest centroid distance of a matched pair.
         min_unit_area_ha: Smaller clipped units are dropped from the per-unit
             figures (a sliver of parcel has a meaningless cover).
+        min_confidence: Drop predictions scored below this (needs a
+            ``confidence`` column). Detecting once at a low threshold and
+            sweeping this on the validation split chooses the operating point
+            without touching the test split.
         label: Free text stored in the report (e.g. the model name).
     """
 
@@ -107,6 +111,7 @@ class EvaluationConfig:
     reference_crowns_layer: str = "crowns"
     max_distance_m: float = 2.0
     min_unit_area_ha: float = 0.5
+    min_confidence: float = 0.0
     label: str = ""
 
     def __post_init__(self) -> None:
@@ -287,7 +292,13 @@ class CrownEvaluator:
         gdf = gpd.read_file(
             self.config.predictions_path, layer=self.config.predictions_layer
         )
-        trees = gdf[tree_mask(gdf)].reset_index(drop=True)
+        keep = tree_mask(gdf)
+        threshold = self.config.min_confidence
+        if threshold > 0:
+            if "confidence" not in gdf.columns:
+                raise ValueError("min_confidence needs a 'confidence' column")
+            keep &= gdf["confidence"] >= threshold
+        trees = gdf[keep].reset_index(drop=True)
         if len(trees) < len(gdf):
             logger.info(
                 "Ignoring %d non-tree detections (e.g. shrub).", len(gdf) - len(trees)
@@ -669,6 +680,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--predictions-layer")
     parser.add_argument("--max-distance", type=float, default=2.0)
     parser.add_argument("--min-unit-area", type=float, default=0.5, help="ha")
+    parser.add_argument("--min-confidence", type=float, default=0.0)
     parser.add_argument("--label", default="", help="Free text kept in the report")
     return parser
 
@@ -689,6 +701,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         predictions_layer=args.predictions_layer,
         max_distance_m=args.max_distance,
         min_unit_area_ha=args.min_unit_area,
+        min_confidence=args.min_confidence,
         label=args.label,
     )
     CrownEvaluator(config).run()

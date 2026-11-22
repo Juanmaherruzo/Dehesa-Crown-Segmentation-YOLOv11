@@ -269,3 +269,21 @@ def test_offset_is_reported(tmp_path: Path) -> None:
     offset = CrownEvaluator(_config(tmp_path)).run().offset
     # Three predictions sit +1, 0 and +0.5 m east of their trees.
     assert offset["dx_m"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_min_confidence_drops_low_scored_predictions(tmp_path: Path) -> None:
+    predictions, reference, tiles, _ = _scene(tmp_path)
+    gdf = gpd.read_file(predictions)
+    gdf["confidence"] = [0.9, 0.2, 0.9, 0.9, 0.9, 0.9, 0.9]  # tree 2 is weak
+    gdf.to_file(predictions, driver="GPKG")
+    cfg = EvaluationConfig(
+        predictions, reference, tmp_path / "eval", tiles, min_confidence=0.5
+    )
+    det = CrownEvaluator(cfg).run().detection
+    assert det["predictions"] == 3
+    assert det["true_positives"] == 2
+
+
+def test_min_confidence_needs_scores(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="confidence"):
+        CrownEvaluator(_config(tmp_path, min_confidence=0.3)).run()
