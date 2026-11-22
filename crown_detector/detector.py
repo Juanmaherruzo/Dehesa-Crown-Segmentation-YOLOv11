@@ -7,7 +7,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, NamedTuple
 
 import geopandas as gpd
 import numpy as np
@@ -32,6 +32,22 @@ except ImportError:  # pragma: no cover - torch is expected in practice
 logger = logging.getLogger(__name__)
 
 
+class TileMask(NamedTuple):
+    """One instance mask returned by the model for a tile, in tile pixels."""
+
+    xy: np.ndarray
+    class_id: int
+    confidence: float
+
+
+class Detection(NamedTuple):
+    """One georeferenced detection: crown polygon, class and score."""
+
+    polygon: Polygon
+    class_id: int
+    confidence: float
+
+
 class CrownDetectionEngine:
     """Detect tree crowns over a large orthophoto, tile by tile.
 
@@ -46,6 +62,10 @@ class CrownDetectionEngine:
     thread-local storage. On CUDA that means ``n_workers`` copies of the weights
     resident at once, so the default worker count is capped for GPU runs — see
     :meth:`_default_workers`.
+
+    Classes. Each detection keeps its class index and name and its confidence,
+    so a multi-class model (``holm_oak`` / ``olive`` / ``shrub``) does not have
+    its shrub masks counted as trees downstream.
 
     Failures. A tile that raises is counted, not silently dropped: the count is
     logged at ``WARNING`` and returned in the metadata as ``tiles_failed`` so a
@@ -132,8 +152,13 @@ class CrownDetectionEngine:
         window = Window(col_off, row_off, tile_w, tile_h)
         return np.moveaxis(src.read([1, 2, 3], window=window), 0, -1)
 
-    def _infer_tile(self, tile_img: np.ndarray) -> list[np.ndarray] | None:
-        """Run YOLO segmentation on one tile; return pixel-space mask arrays."""
+    @property
+    def class_names(self) -> dict[int, str]:
+        """Class index to name, as stored in the model weights."""
+        return {int(k): str(v) for k, v in self.model.names.items()}
+
+    def _infer_tile(self, tile_img: np.ndarray) -> list[TileMask] | None:
+        """Run YOLO segmentation on one tile; return its pixel-space masks."""
         results = self.model.predict(
             tile_img,
             imgsz=self.tile_size,
@@ -141,9 +166,16 @@ class CrownDetectionEngine:
             device=self.device,
             verbose=False,
         )
-        if results[0].masks is None:
+        result = results[0]
+        if result.masks is None:
             return None
-        return [mask for mask in results[0].masks.xy if len(mask) >= 3]
+        classes = result.boxes.cls.tolist()
+        scores = result.boxes.conf.tolist()
+        return [
+            TileMask(xy, int(cls), float(score))
+            for xy, cls, score in zip(result.masks.xy, classes, scores, strict=True)
+            if len(xy) >= 3
+        ]
 
     def _process_single_tile(
         self,
@@ -153,8 +185,8 @@ class CrownDetectionEngine:
         tile_w: int,
         tile_h: int,
         affine_transform: Affine,
-    ) -> list[Polygon]:
-        """Read, infer and convert one tile to polygons; never raises.
+    ) -> list[Detection]:
+        """Read, infer and convert one tile to detections; never raises.
 
         A failure here is real data loss — the crowns in that tile are missing
         from the inventory — so it is counted and logged at ``WARNING`` rather
@@ -168,7 +200,17 @@ class CrownDetectionEngine:
             masks = self._infer_tile(tile_img)
             if masks is None:
                 return []
-            return geometry.masks_to_polygons(masks, col_off, row_off, affine_transform)
+            detections: list[Detection] = []
+            for mask in masks:
+                # One mask at a time keeps each polygon paired with its class:
+                # masks_to_polygons drops masks it cannot repair.
+                detections.extend(
+                    Detection(poly, mask.class_id, mask.confidence)
+                    for poly in geometry.masks_to_polygons(
+                        [mask.xy], col_off, row_off, affine_transform
+                    )
+                )
+            return detections
         except (OSError, ValueError, RuntimeError) as exc:
             with self._fail_lock:
                 self._tiles_failed += 1
@@ -246,14 +288,28 @@ class CrownDetectionEngine:
                 self.n_workers,
             )
 
+            names = self.class_names
             polygon_batches: list[gpd.GeoDataFrame] = []
-            current_batch: list[Polygon] = []
+            current_batch: list[Detection] = []
             batch_lock = Lock()
             tiles_done = 0
 
+            def to_frame(batch: list[Detection]) -> gpd.GeoDataFrame:
+                return gpd.GeoDataFrame(
+                    {
+                        "class_id": [d.class_id for d in batch],
+                        "class_name": [
+                            names.get(d.class_id, str(d.class_id)) for d in batch
+                        ],
+                        "confidence": [round(d.confidence, 4) for d in batch],
+                        "geometry": [d.polygon for d in batch],
+                    },
+                    crs=crs,
+                )
+
             def process_tile_task(
                 tile_args: tuple[int, int, int, int],
-            ) -> list[Polygon]:
+            ) -> list[Detection]:
                 col_off, row_off, tile_w, tile_h = tile_args
                 return self._process_single_tile(
                     path, col_off, row_off, tile_w, tile_h, affine
@@ -269,17 +325,13 @@ class CrownDetectionEngine:
                     with batch_lock:
                         current_batch.extend(polys)
                         if current_batch and tiles_done % self.flush_every == 0:
-                            polygon_batches.append(
-                                gpd.GeoDataFrame({"geometry": current_batch}, crs=crs)
-                            )
+                            polygon_batches.append(to_frame(current_batch))
                             current_batch = []
                     if tiles_done % 100 == 0 or tiles_done == n_tiles:
                         logger.info("  Tiles: %d/%d", tiles_done, n_tiles)
 
                 if current_batch:
-                    polygon_batches.append(
-                        gpd.GeoDataFrame({"geometry": current_batch}, crs=crs)
-                    )
+                    polygon_batches.append(to_frame(current_batch))
 
             raster_meta["n_tiles"] = n_tiles
             raster_meta["tiles_failed"] = self._tiles_failed
@@ -297,7 +349,7 @@ class CrownDetectionEngine:
 
         if not polygon_batches:
             logger.warning("No tree crowns detected.")
-            return gpd.GeoDataFrame({"geometry": []}, crs=crs), raster_meta
+            return to_frame([]), raster_meta
 
         gdf_raw = gpd.GeoDataFrame(
             pd.concat(polygon_batches, ignore_index=True), geometry="geometry", crs=crs

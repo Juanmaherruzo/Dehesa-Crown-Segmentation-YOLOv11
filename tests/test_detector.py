@@ -29,6 +29,7 @@ class _FakeYOLO:
 
     instances: ClassVar[list[_FakeYOLO]] = []
     lock: ClassVar[threading.Lock] = threading.Lock()
+    names: ClassVar[dict[int, str]] = {0: "holm_oak", 2: "shrub"}
 
     def __init__(self, path: str) -> None:
         self.path = path
@@ -178,3 +179,74 @@ def test_cli_and_library_defaults_agree() -> None:
     assert engine.tile_size == defaults["tile_size"]
     assert engine.overlap == defaults["overlap"]
     assert engine.flush_every == defaults["flush_every"]
+
+
+class _Tensor:
+    """Minimal stand-in for a torch tensor: only ``tolist``."""
+
+    def __init__(self, values: list[float]) -> None:
+        self.values = values
+
+    def tolist(self) -> list[float]:
+        return self.values
+
+
+class _Result:
+    """One Ultralytics result with two masks and their boxes."""
+
+    def __init__(self) -> None:
+        import numpy as np
+
+        square = np.array([[0, 0], [0, 40], [40, 40], [40, 0]], dtype=float)
+        degenerate = np.array([[0, 0], [1, 1]], dtype=float)
+        self.masks = type("Masks", (), {"xy": [square, degenerate, square + 50]})()
+        self.boxes = type(
+            "Boxes",
+            (),
+            {"cls": _Tensor([0.0, 0.0, 2.0]), "conf": _Tensor([0.9, 0.8, 0.6])},
+        )()
+
+
+def test_detections_keep_their_class_and_confidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shrub mask must stay a shrub, not become an anonymous crown."""
+    raster = _tiny_raster(tmp_path / "ortho.tif")
+    engine = _engine(n_workers=1, tile_size=200, overlap=0, min_diameter_m=0.0)
+    monkeypatch.setattr(
+        _FakeYOLO, "predict", lambda self, *a, **k: [_Result()], raising=False
+    )
+
+    gdf, _ = engine.detect(raster)
+
+    # The two-point mask is dropped and the pairing of the others is kept.
+    assert sorted(gdf["class_name"]) == ["holm_oak", "shrub"]
+    shrub = gdf[gdf["class_name"] == "shrub"].iloc[0]
+    assert shrub["class_id"] == 2
+    assert shrub["confidence"] == pytest.approx(0.6)
+    assert shrub.geometry.area == pytest.approx(100.0)  # 40 px x 0.25 m squared
+
+
+def test_reporter_counts_trees_only(tmp_path: Path) -> None:
+    """Shrubs are exported but never counted as stems or canopy cover."""
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from crown_detector.reporter import InventoryReporter
+
+    gdf = gpd.GeoDataFrame(
+        {
+            "class_id": [0, 2],
+            "class_name": ["holm_oak", "shrub"],
+            "confidence": [0.9, 0.7],
+            "area_sqm": [100.0, 100.0],
+            "crown_diam_m": [11.28, 11.28],
+            "geometry": [box(0, 0, 10, 10), box(20, 0, 30, 10)],
+        },
+        crs="EPSG:25830",
+    )
+    out = tmp_path / "inv.gpkg"
+    meta: dict[str, object] = {"total_area_ha": 1.0, "res_m": 0.25}
+    InventoryReporter.compute_statistics(gdf, meta, out)
+    written = gpd.read_file(out)
+    assert sorted(written["class_name"]) == ["holm_oak", "shrub"]
