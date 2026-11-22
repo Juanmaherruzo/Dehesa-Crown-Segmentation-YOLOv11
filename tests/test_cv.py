@@ -135,6 +135,7 @@ def test_script_runs_every_config_on_every_fold_and_resumes() -> None:
 
 def _results(run: Path, map50: list[float]) -> None:
     run.mkdir(parents=True)
+    (run / "done").touch()
     pd.DataFrame(
         {
             "epoch": range(1, len(map50) + 1),
@@ -200,3 +201,12 @@ def test_cli_folds_script_and_summary(tmp_path: Path) -> None:
     )
     assert summary.exists()
     assert main(["summarise", "--runs", str(tmp_path / "empty_missing")]) == 1
+
+
+def test_summary_skips_unfinished_runs(tmp_path: Path) -> None:
+    _results(tmp_path / "a_fold0", [0.5])
+    _results(tmp_path / "a_fold1", [0.01])
+    (tmp_path / "a_fold1" / "done").unlink()  # crashed after one epoch
+    table = summarise(tmp_path)
+    assert table.set_index("config").loc["a", "folds"] == 1
+    assert table.set_index("config").loc["a", "map50_mean"] == pytest.approx(0.5)

@@ -247,7 +247,8 @@ def summarise(runs_dir: Path, primary: str = "map50") -> pd.DataFrame:
 
     For every run folder named ``<config>_fold<i>``, the epoch with the best
     ``primary`` mask metric is taken (the run's best checkpoint). Runs
-    without a ``results.csv`` are skipped with a warning.
+    without a ``results.csv`` or without the ``done`` marker written by the
+    training script (interrupted or failed runs) are skipped with a warning.
 
     Returns:
         One row per configuration: number of folds, and mean and standard
@@ -263,6 +264,11 @@ def summarise(runs_dir: Path, primary: str = "map50") -> pd.DataFrame:
         results = run / "results.csv"
         if not results.exists():
             logger.warning("No results.csv in %s; skipped", run)
+            continue
+        if not (run / "done").exists():
+            # An interrupted or failed run has a partial results.csv; mixing it
+            # in would drag its configuration down for the wrong reason.
+            logger.warning("%s has no 'done' marker (unfinished); skipped", run.name)
             continue
         table = pd.read_csv(results)
         table.columns = [c.strip() for c in table.columns]
