@@ -89,9 +89,9 @@ class CrownDetectionEngine:
     # this on one GPU is how a 4 GB laptop card runs out of VRAM.
     MAX_CUDA_WORKERS = 2
 
-    # Instances kept per tile. The Ultralytics default of 300 can truncate a
-    # dense tile once shrub patches are detected alongside crowns.
-    MAX_DET = 1000
+    # Instances kept per tile. The Ultralytics default of 300 truncates a dense
+    # olive grove: a 640 px tile at 0.25 m holds up to about 1,100 crowns.
+    MAX_DET = 1500
 
     def __init__(
         self,

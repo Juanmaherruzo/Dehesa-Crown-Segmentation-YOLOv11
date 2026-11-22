@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   NMS stays as a safety net.
 - The last tile of a row or column is shifted back inside the image instead of
   being clipped, so every tile is full size.
+- `max_det` 1500 in training/validation (`AERIAL_DEFAULTS`) and in
+  `crown-detect`: a 640 px tile of a dense olive grove holds up to about 1,100
+  crowns, above the previous cap of 1,000.
 - `crown-detect` defaults: `--tile-size 640` (the tile size of the LiDAR-labelled
   datasets) and `--overlap 100` (25 m at 0.25 m, wider than the largest crown
   seen, 19 m). Use `--tile-size 960` for the older `Nano_3_960` model.

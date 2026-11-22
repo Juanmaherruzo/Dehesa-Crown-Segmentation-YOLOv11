@@ -161,7 +161,7 @@ different sources merge safely.
 
 **`crown-train` differs from the Ultralytics defaults** in three ways:
 - vertical flips, which are as valid as horizontal ones in nadir views;
-- `max_det=1000`, because dense shrubland tiles hold several hundred instances and
+- `max_det=1500`, because a dense olive-grove tile holds up to about 1,100 crowns and
   the default cap of 300 would silently truncate validation;
 - a seeded, deterministic run, whose merged arguments are saved as
   `run_config.json`.

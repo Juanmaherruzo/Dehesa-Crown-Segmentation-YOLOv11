@@ -3,9 +3,9 @@
 The defaults differ from the Ultralytics ones where nadir imagery calls for it:
 
 * **Vertical flips** are as valid as horizontal ones in a top-down view.
-* **``max_det=1000``**: a dense shrubland tile holds several hundred instances,
-  and the default cap of 300 would silently truncate validation and bias every
-  metric downwards.
+* **``max_det=1500``**: a 640 px tile of a dense olive grove holds up to about
+  1,100 crowns, and the default cap of 300 would silently truncate validation and
+  bias every metric downwards.
 * **Scale jitter** of ±50 % spans the 25-50 cm pixels of historical archives.
 * Training is **seeded and deterministic**, and the merged arguments are saved
   next to the run so that any result can be reproduced.
@@ -42,7 +42,7 @@ AERIAL_DEFAULTS: dict[str, Any] = {
     "hsv_h": 0.015,
     "hsv_s": 0.7,
     "hsv_v": 0.4,
-    "max_det": 1000,
+    "max_det": 1500,
     "seed": 0,
     "deterministic": True,
     "cache": True,
