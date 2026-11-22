@@ -131,6 +131,9 @@ crown-fetch-ortho --like CHM.tif --layer pnoa-latest --resolution 0.25   --outpu
 #    2.5 m for holm oak, 1.0 m for olive: the canopy threshold of each class)
 crown-dataset --image ortho.tif --crowns trees.gpkg --chm CHM.tif   --tree-class holm_oak --output datasets/crowns
 
+#    Per-crown classes from an attribute (holm_oak / olive / ignore): tiles that
+#    touch an 'ignore' crown (a tree of neither class) are left out
+#    crown-dataset ... --class-field label
 #    A second source (another area, or olive groves) appends to the same dataset
 crown-dataset --image ortho_olive.tif --crowns trees_olive.gpkg --chm CHM_olive.tif   --tree-class olive --output datasets/crowns --prefix olivar
 

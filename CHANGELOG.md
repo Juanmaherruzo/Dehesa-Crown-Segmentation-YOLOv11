@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seen, 19 m). Use `--tile-size 960` for the older `Nano_3_960` model.
 
 ### Added
+- `crown-dataset --class-field` (`DatasetConfig.class_field`): each crown can
+  carry its own class (`holm_oak`, `olive`), e.g. olive trees inside a dehesa
+  site, instead of one class per source. The value `ignore` marks a tree of
+  neither class (a pine, a eucalyptus, a garden tree); every tile touching it is
+  left out, because unlabelled it would teach the model to call a tree
+  background. The build report counts these tiles (`skipped_ignored`).
 - `--imgsz` / `CrownDetectionEngine(imgsz=...)`: the model input size. It
   defaults to the `imgsz` the checkpoint was trained with. Before, tiles were
   passed at `tile_size`, so a model trained on 640 px tiles upsampled to 1024

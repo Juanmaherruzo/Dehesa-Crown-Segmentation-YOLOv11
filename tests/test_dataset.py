@@ -282,3 +282,46 @@ def test_shrub_ceiling_follows_the_tree_class(tmp_path: Path) -> None:
     # The 1.5 m patch is shrub under holm oak but young-tree height for olive.
     assert LidarLabelDatasetBuilder(oak).build().instances["shrub"] > 0
     assert LidarLabelDatasetBuilder(olive).build().instances["shrub"] == 0
+
+
+def _with_classes(cfg: DatasetConfig, classes: list[str | None]) -> DatasetConfig:
+    """Rewrite the scene's crowns with a per-crown ``label`` attribute."""
+    crowns = gpd.read_file(cfg.crowns_path, layer="crowns")
+    crowns["label"] = classes
+    crowns.to_file(cfg.crowns_path, layer="crowns", driver="GPKG")
+    return DatasetConfig(**{**cfg.__dict__, "class_field": "label", "chm_path": None})
+
+
+def test_per_crown_classes_and_ignored_trees(tmp_path: Path) -> None:
+    """A crown can carry its own class; an ignored tree drops its tile."""
+    labels: list[str | None] = ["holm_oak"] * len(TREES)
+    labels[1] = "olive"  # an olive tree inside a dehesa site
+    labels[2] = "ignore"  # a pine: neither class
+    labels[3] = None  # no value: the site's tree_class
+    cfg = _with_classes(_config(tmp_path), labels)
+    report = LidarLabelDatasetBuilder(cfg).build()
+
+    decoded = _decode(cfg.output_dir)
+    olive = [p for _, c, p in decoded if c == CLASSES.index("olive")]
+    oaks = [p for _, c, p in decoded if c == CLASSES.index("holm_oak")]
+    assert len(olive) == 1 and olive[0].contains(Point(TREES[1]))
+    assert len(oaks) == len(TREES) - 2
+    assert not any(p.contains(Point(TREES[2])) for _, _, p in decoded)
+    assert report.skipped_ignored == 1
+    assert report.instances["olive"] == 1
+    assert report.instances["holm_oak"] == len(TREES) - 2
+    # the ignored tree's tile is gone, not written as a label-free tile
+    stems = {r["stem"] for r in csv.DictReader((cfg.output_dir / "tiles.csv").open())}
+    assert (
+        sum(1 for _ in stems)
+        == report.tiles["train"] + report.tiles["val"] + report.tiles["test"]
+    )
+
+
+def test_unknown_or_missing_class_field_is_rejected(tmp_path: Path) -> None:
+    cfg = _with_classes(_config(tmp_path), ["pine"] + ["holm_oak"] * (len(TREES) - 1))
+    with pytest.raises(ValueError, match="unknown crown classes"):
+        LidarLabelDatasetBuilder(cfg).build()
+    missing = DatasetConfig(**{**cfg.__dict__, "class_field": "nope"})
+    with pytest.raises(ValueError, match="not in the crowns layer"):
+        LidarLabelDatasetBuilder(missing).build()

@@ -15,6 +15,12 @@ segmentation model can be trained without drawing a single crown by hand.
   shuffled reproducibly from the seed and dealt to train, validation and test
   until each split holds its share of tiles, so a block never straddles two
   splits and the proportions hold even when there are few blocks.
+* **Per-crown classes.** With ``class_field``, each crown takes its class from
+  that attribute instead of ``tree_class`` (e.g. olive trees found inside a
+  dehesa site). The value ``ignore`` marks a crown that is a tree of neither
+  class (a pine, a eucalyptus, a garden tree): it cannot be labelled, and left
+  unlabelled it would teach the model to call a tree background, so every tile
+  that touches it is left out of the dataset.
 * Tiles never overlap; polygons cut by a tile edge are clipped, fragments
   smaller than the minimum area are dropped, and polygons with holes are cut
   into hole-free pieces, because a YOLO polygon has no holes and a shrub patch
@@ -40,6 +46,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import rasterio
 import shapely
 from numpy.typing import NDArray
@@ -57,6 +64,8 @@ CLASSES = ("holm_oak", "olive", "shrub")
 """Class names, in label-index order. Never reorder: merged datasets rely on it."""
 
 TREE_CLASSES = ("holm_oak", "olive")
+IGNORE = "ignore"
+"""Per-crown class value of a tree that must not appear in any tile."""
 SHRUB_CEILING_M = {"holm_oak": 2.5, "olive": 1.0}
 """Default shrub ceiling per tree class: the canopy threshold of the LiDAR
 kernels, so that a young tree above it is never labelled as shrub."""
@@ -83,7 +92,8 @@ class DatasetConfig:
         image_path: RGB orthophoto (GeoTIFF) in a projected CRS.
         crowns_path: Vector file of tree crown polygons.
         output_dir: Dataset root; created, or extended if it already exists.
-        tree_class: Class of every crown in ``crowns_path``.
+        tree_class: Class of every crown in ``crowns_path`` (the default when
+            ``class_field`` is set: crowns with an empty value take it).
         crowns_layer: Layer of ``crowns_path`` to read (``None``: the first).
         chm_path: Optional canopy height model used to label shrub patches.
         tile_px: Side of each square tile, in pixels.
@@ -100,6 +110,9 @@ class DatasetConfig:
             :data:`SHRUB_CEILING_M`).
         prefix: Prefix of the tile file names (default: the image file stem),
             which keeps tiles from different sources apart in one dataset.
+        class_field: Attribute of ``crowns_path`` holding each crown's class
+            (one of :data:`TREE_CLASSES` or :data:`IGNORE`); ``None`` gives
+            every crown ``tree_class``.
     """
 
     image_path: Path
@@ -119,6 +132,7 @@ class DatasetConfig:
     shrub_min_m: float = 0.5
     shrub_max_m: float | None = None
     prefix: str | None = None
+    class_field: str | None = None
 
     def __post_init__(self) -> None:
         """Reject settings that cannot produce a sensible dataset."""
@@ -169,6 +183,7 @@ class BuildReport:
     instances: dict[str, int]
     skipped_blank: int
     skipped_empty: int
+    skipped_ignored: int = 0
 
 
 class LidarLabelDatasetBuilder:
@@ -332,6 +347,24 @@ class LidarLabelDatasetBuilder:
 
     # -- build -------------------------------------------------------------
 
+    def crown_classes(self, crowns: gpd.GeoDataFrame) -> pd.Series:
+        """Class of every crown: ``tree_class`` or the ``class_field`` value.
+
+        Raises:
+            ValueError: If the field is missing or holds an unknown class.
+        """
+        cfg = self.config
+        if cfg.class_field is None:
+            return pd.Series(cfg.tree_class, index=crowns.index)
+        if cfg.class_field not in crowns.columns:
+            raise ValueError(f"class_field {cfg.class_field!r} not in the crowns layer")
+        values = crowns[cfg.class_field].fillna(cfg.tree_class).astype(str)
+        values = values.where(values.str.len() > 0, cfg.tree_class)
+        unknown = sorted(set(values) - set(TREE_CLASSES) - {IGNORE})
+        if unknown:
+            raise ValueError(f"unknown crown classes in {cfg.class_field!r}: {unknown}")
+        return values
+
     def build(self) -> BuildReport:
         """Write the tiles, labels, ``data.yaml`` and manifest.
 
@@ -349,9 +382,8 @@ class LidarLabelDatasetBuilder:
 
         tiles_by_split: Counter[str] = Counter()
         instances: Counter[str] = Counter()
-        blank = empty = 0
+        blank = empty = ignored = 0
         rng = np.random.default_rng(cfg.seed)
-        tree_id = CLASSES.index(cfg.tree_class)
         shrub_id = CLASSES.index("shrub")
         manifest_rows = []
 
@@ -363,6 +395,7 @@ class LidarLabelDatasetBuilder:
             crowns = gpd.read_file(cfg.crowns_path, layer=cfg.crowns_layer)
             crowns = crowns.to_crs(crs) if crowns.crs else crowns.set_crs(crs)
             crowns = crowns[crowns.geometry.notna() & ~crowns.geometry.is_empty]
+            classes = self.crown_classes(crowns).to_numpy()
             index = crowns.sindex
             chm = rasterio.open(cfg.chm_path) if cfg.chm_path else None
             try:
@@ -379,11 +412,24 @@ class LidarLabelDatasetBuilder:
                     if self._is_blank(pixels):
                         blank += 1
                         continue
-                    hits = index.query(box(*tile.bounds), predicate="intersects")
-                    tile_crowns = crowns.geometry.iloc[np.sort(hits)]
-                    trees = self.clip_polygons(tile_crowns, tile, resolution / 2.0)
+                    hits = np.sort(
+                        index.query(box(*tile.bounds), predicate="intersects")
+                    )
+                    tile_classes = classes[hits]
+                    if (tile_classes == IGNORE).any():
+                        ignored += 1
+                        continue
+                    tile_crowns = crowns.geometry.iloc[hits]
+                    lines: list[str] = []
+                    counts: Counter[str] = Counter()
+                    for name in TREE_CLASSES:
+                        own = tile_crowns[tile_classes == name]
+                        polys = self.clip_polygons(own, tile, resolution / 2.0)
+                        counts[name] = len(polys)
+                        lines += self.label_lines(
+                            polys, CLASSES.index(name), tile, cfg.tile_px
+                        )
                     shrubs = self.shrub_polygons(chm, tile_crowns, tile) if chm else []
-                    lines = self.label_lines(trees, tree_id, tile, cfg.tile_px)
                     lines += self.label_lines(shrubs, shrub_id, tile, cfg.tile_px)
                     if not lines and rng.random() >= cfg.negative_fraction:
                         empty += 1
@@ -395,7 +441,7 @@ class LidarLabelDatasetBuilder:
                         "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
                     )
                     tiles_by_split[split] += 1
-                    instances[cfg.tree_class] += len(trees)
+                    instances.update(counts)
                     instances["shrub"] += len(shrubs)
                     manifest_rows.append(
                         {
@@ -406,7 +452,7 @@ class LidarLabelDatasetBuilder:
                             "right": f"{tile.bounds[2]:.3f}",
                             "top": f"{tile.bounds[3]:.3f}",
                             "resolution": f"{resolution:.4f}",
-                            "trees": len(trees),
+                            "trees": sum(counts.values()),
                             "shrubs": len(shrubs),
                             "source": cfg.image_path.name,
                         }
@@ -422,13 +468,16 @@ class LidarLabelDatasetBuilder:
             instances={c: instances[c] for c in CLASSES},
             skipped_blank=blank,
             skipped_empty=empty,
+            skipped_ignored=ignored,
         )
         logger.info(
-            "Tiles %s | instances %s | skipped %d blank, %d without labels",
+            "Tiles %s | instances %s | skipped %d blank, %d without labels, "
+            "%d with an ignored tree",
             report.tiles,
             report.instances,
             blank,
             empty,
+            ignored,
         )
         return report
 
@@ -502,6 +551,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--negatives", type=float, default=0.1)
     parser.add_argument("--prefix", default=None)
+    parser.add_argument(
+        "--class-field",
+        default=None,
+        help="Crown attribute with each crown's class (holm_oak, olive, ignore)",
+    )
     parser.add_argument("--shrub-min-m", type=float, default=0.5)
     parser.add_argument(
         "--shrub-max-m",
@@ -526,6 +580,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
             negative_fraction=args.negatives,
             prefix=args.prefix,
+            class_field=args.class_field,
             shrub_min_m=args.shrub_min_m,
             shrub_max_m=args.shrub_max_m,
         )
