@@ -161,6 +161,26 @@ different sources merge safely.
 - a seeded, deterministic run, whose merged arguments are saved as
   `run_config.json`.
 
+### Choosing a configuration by spatial cross-validation
+
+```bash
+crown-cv folds --dataset datasets/crowns --k 5        # cv_fold<i>.yaml + lists
+crown-cv script --dataset-root /content/crowns --project /content/cv_runs   --output run_cv.sh                                   # also writes cv_base.yaml
+#   ...on the GPU machine: bash run_cv.sh   (re-run it to resume)
+crown-cv summarise --runs cv_runs --output cv_summary.csv
+```
+
+**How the folds are built.** The train and validation tiles are pooled. Whole
+spatial blocks are then dealt to the folds, so every fold validates on ground that
+none of its training tiles touch. The test split stays out of every fold.
+
+**What to do with the result.** Retrain the best configuration on all pooled tiles,
+then score it once on the test split with `crown-evaluate`.
+
+**What it does not tell you.** Cross-validation within one site measures how
+stable a configuration is on that site, not how well it transfers to others. For
+that, leave whole sites out.
+
 ### Evaluating a model against LiDAR
 
 ```bash

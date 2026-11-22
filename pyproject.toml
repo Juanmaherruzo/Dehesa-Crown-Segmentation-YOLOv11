@@ -36,6 +36,7 @@ crown-dataset = "crown_detector.dataset:main"
 crown-fetch-ortho = "crown_detector.wms:main"
 crown-train = "crown_detector.train:main"
 crown-evaluate = "crown_detector.evaluate:main"
+crown-cv = "crown_detector.cv:main"
 
 [project.urls]
 Repository = "https://github.com/Juanmaherruzo/Dehesa-Crown-Segmentation-YOLOv11"

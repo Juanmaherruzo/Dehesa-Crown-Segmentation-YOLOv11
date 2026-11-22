@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `metrics.json` with provenance, `units.csv`, and `matches.gpkg` with
     TP/FP/FN layers for visual QA.
 
+- **`crown-cv`** (`crown_detector.cv`) chooses a training configuration by
+  spatial k-fold cross-validation:
+  - `crown-cv folds` pools the train and val tiles of a dataset and deals whole
+    split blocks to `k` folds, largest first, balancing tiles per fold. The test
+    split is never used. Each fold is written as relative image lists plus a
+    `cv_fold<i>.yaml`, so the dataset stays portable.
+  - `crown-cv script` writes a resumable shell script that trains a grid of
+    configurations on every fold with the `yolo` command. The default grid
+    compares yolo26s and yolo26m at 640 px, yolo26s at 1024 px, and stronger
+    scale and colour augmentation.
+  - `crown-cv summarise` ranks the configurations by the mean and standard
+    deviation of the best-epoch mask metrics across folds.
+
 ### Fixed
 - `crown-detect` dropped the class of every mask, so with a multi-class model
   (`holm_oak` / `olive` / `shrub`) shrubs were counted as trees. Detections now
