@@ -161,6 +161,38 @@ different sources merge safely.
 - a seeded, deterministic run, whose merged arguments are saved as
   `run_config.json`.
 
+### Evaluating a model against LiDAR
+
+```bash
+crown-detect --image ortho.tif --model best.pt --output crowns.gpkg
+crown-evaluate --predictions crowns.gpkg --reference trees.gpkg   --tiles datasets/crowns/tiles.csv --split test --parcels parcels.gpkg   --output-dir eval/
+```
+
+Only the tiles of the chosen split are scored, so the model is judged on ground it
+never saw in training.
+
+**Detection.** Predicted and LiDAR crown centroids are paired one-to-one, closest
+first, within `--max-distance` (default 2 m). The report gives precision, recall
+and F1, plus recall by crown diameter.
+
+**Crowns.** Over the matched pairs, the report gives the RMSE and bias of the
+crown diameter and the IoU of the polygons.
+
+**Per parcel or per tile.** The report compares the stem count and the canopy
+cover with the reference.
+
+**Systematic offset.** The report also gives the median offset between
+predictions and reference. A large one flags a misregistered orthophoto, or a
+model that segments crowns together with their shadows.
+
+The outputs are:
+- `metrics.json`;
+- `units.csv`;
+- `matches.gpkg`, with TP/FP/FN layers to inspect in a GIS.
+
+The reference is a LiDAR delineation, not field truth. Multi-stemmed trees and
+touching crowns can be split or merged differently by the two methods.
+
 ---
 
 ## Output
@@ -176,7 +208,12 @@ The exported GeoPackage contains one polygon per detected crown:
 | `crown_diam_m` | Float | Estimated diameter: 2 · √(area / π) |
 | `coord_x` | Float | Centroid X in raster CRS units |
 | `coord_y` | Float | Centroid Y in raster CRS units |
+| `class_id`, `class_name` | Integer, Text | Class predicted by the model (e.g. `holm_oak`, `olive`, `shrub`) |
+| `confidence` | Float | Score of the detection |
 | `geometry` | Polygon | Georeferenced crown polygon in raster CRS |
+
+Shrub detections of a multi-class model are exported with their class, but they
+are left out of the stem count, density, canopy cover and diameter statistics.
 
 ---
 
@@ -202,6 +239,29 @@ checkpoint — not an independent test set, so read them as an optimistic estima
 A mask mAP@50-95 of 42.3 % is modest: see *Known Limitations*.
 
 ![Validation tile predictions](models/Nano_3_960/val_batch0_pred.jpg)
+
+### Independent check against airborne LiDAR
+
+The same checkpoint was scored with `crown-evaluate` on a different dehesa area.
+The test area is 38.4 ha (15 tiles) from the spatial test split, with 1,217
+LiDAR-delineated trees and a 2025 PNOA orthophoto at 25 cm.
+
+| Metric | 2 m matching | 4 m matching |
+| :--- | :---: | :---: |
+| Precision | 19.5 % | 63.9 % |
+| Recall | 9.9 % | 32.9 % |
+| Stem count bias per parcel | -28.9 % | -28.9 % |
+| Crown diameter bias | +1.43 m | +0.99 m |
+
+**Most of the gap is the domain shift and the shadows.** The predictions sit a
+median 2.8 m west of the LiDAR crowns. In the orthophoto, greenness peaks within
+0.5 m of the LiDAR crowns while darkness peaks 3.5 m to the west. The model has
+learned to segment each crown together with its shadow, which moves its centroid
+and inflates its diameter.
+
+The image data is not at fault: the LiDAR labels sit on the visible green crown,
+so a model trained on them does not inherit the bias. Treat the validation-split
+figures above as specific to the original annotation.
 
 ### Inventory output — 14,506 ha study area · 25 cm/px GSD
 

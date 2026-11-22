@@ -5,6 +5,44 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-22
+
+### Added
+- **`crown-evaluate`** (`crown_detector.evaluate.CrownEvaluator`) scores detected
+  crowns against an airborne-LiDAR tree inventory (the `trees` / `crowns` layers
+  written by LiDAR-Carbon-Stock), on the spatial test split of a `tiles.csv`
+  manifest only:
+  - precision, recall and F1, pairing predicted and reference crown centroids
+    one-to-one, closest first, within `--max-distance` (2 m by default);
+  - recall by reference crown diameter (0-3, 3-6, 6-10, >= 10 m);
+  - RMSE and bias of the crown diameter, and the mean IoU of the matched polygons;
+  - stem count and canopy cover (FCC) errors per parcel clipped to the test area,
+    or per test tile;
+  - the median offset between predictions and reference trees, with a warning
+    when it exceeds half the matching distance;
+  - `metrics.json` with provenance, `units.csv`, and `matches.gpkg` with
+    TP/FP/FN layers for visual QA.
+
+### Fixed
+- `crown-detect` dropped the class of every mask, so with a multi-class model
+  (`holm_oak` / `olive` / `shrub`) shrubs were counted as trees. Detections now
+  carry `class_id`, `class_name` and `confidence` into the GeoPackage, and the
+  inventory statistics (stems, density, canopy cover, diameters) count tree
+  classes only. Single-class models are unaffected.
+
+### Measured
+- Baseline `models/best.pt` (yolo11n-seg, hand-labelled training data) on the
+  LiDAR test split of the first LiDAR-labelled dataset (15 tiles, 38.4 ha, 1,217
+  reference trees):
+  - P 0.19 / R 0.10 at 2 m, and P 0.64 / R 0.33 at 4 m;
+  - per-parcel stem count bias of -29 %;
+  - crown diameter bias of +1.4 m;
+  - predictions sit a median 2.8 m west of the LiDAR crowns. Greenness of the
+    orthophoto peaks within 0.5 m of the LiDAR crowns, while darkness peaks 3.5 m
+    to the west, so the model segments each crown together with its shadow.
+  - The 71 % recall in the Results section was measured on the model's own
+    hand-labelled validation split, not against LiDAR.
+
 ## [0.3.0] - 2026-11-21
 
 ### Added
