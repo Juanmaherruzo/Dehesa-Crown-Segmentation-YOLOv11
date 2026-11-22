@@ -76,6 +76,10 @@ class CrownDetectionEngine:
     # this on one GPU is how a 4 GB laptop card runs out of VRAM.
     MAX_CUDA_WORKERS = 2
 
+    # Instances kept per tile. The Ultralytics default of 300 can truncate a
+    # dense tile once shrub patches are detected alongside crowns.
+    MAX_DET = 1000
+
     def __init__(
         self,
         model_path: Path,
@@ -158,11 +162,20 @@ class CrownDetectionEngine:
         return {int(k): str(v) for k, v in self.model.names.items()}
 
     def _infer_tile(self, tile_img: np.ndarray) -> list[TileMask] | None:
-        """Run YOLO segmentation on one tile; return its pixel-space masks."""
+        """Run YOLO segmentation on one RGB tile; return its pixel-space masks.
+
+        Ultralytics treats a NumPy image as OpenCV BGR (it reads training
+        images with OpenCV), so the RGB tile read by rasterio is reversed to
+        BGR first. Passing it as RGB swaps red and blue: on a model trained on
+        LiDAR labels this cut the trees found at conf 0.5 from 110 to 20 on
+        four test tiles.
+        """
+        bgr = np.ascontiguousarray(tile_img[..., ::-1])
         results = self.model.predict(
-            tile_img,
+            bgr,
             imgsz=self.tile_size,
             conf=self.conf_threshold,
+            max_det=self.MAX_DET,
             device=self.device,
             verbose=False,
         )

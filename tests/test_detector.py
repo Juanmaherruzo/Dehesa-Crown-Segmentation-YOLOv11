@@ -250,3 +250,27 @@ def test_reporter_counts_trees_only(tmp_path: Path) -> None:
     InventoryReporter.compute_statistics(gdf, meta, out)
     written = gpd.read_file(out)
     assert sorted(written["class_name"]) == ["holm_oak", "shrub"]
+
+
+def test_tiles_reach_the_model_as_bgr_with_a_high_max_det(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ultralytics reads NumPy images as BGR; an RGB tile must be reversed."""
+    import numpy as np
+
+    seen: dict[str, Any] = {}
+
+    def record(self: _FakeYOLO, image: Any, **kwargs: Any) -> list[Any]:
+        seen["image"] = image
+        seen["kwargs"] = kwargs
+        return [type("R", (), {"masks": None})()]
+
+    monkeypatch.setattr(_FakeYOLO, "predict", record, raising=False)
+    engine = _engine(n_workers=1)
+    rgb = np.zeros((4, 4, 3), dtype=np.uint8)
+    rgb[..., 0] = 200  # red
+    rgb[..., 2] = 10  # blue
+
+    assert engine._infer_tile(rgb) is None
+    assert seen["image"][0, 0].tolist() == [10, 0, 200]  # blue, green, red
+    assert seen["kwargs"]["max_det"] == CrownDetectionEngine.MAX_DET >= 1000
