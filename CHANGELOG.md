@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seen, 19 m). Use `--tile-size 960` for the older `Nano_3_960` model.
 
 ### Added
+- `docs/experiments/2026-11-23_crowns_v2_model_size.md`: the small vs medium
+  experiment on `crowns_v2`, with the held-out test of the small. Decision: keep
+  `yolo26s-seg` @1024. The medium scored only +0.007 mask mAP50-95 on validation.
 - `crown-dataset --class-field` (`DatasetConfig.class_field`): each crown can
   carry its own class (`holm_oak`, `olive`), e.g. olive trees inside a dehesa
   site, instead of one class per source. The value `ignore` marks a tree of
