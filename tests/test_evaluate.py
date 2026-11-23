@@ -287,3 +287,42 @@ def test_min_confidence_drops_low_scored_predictions(tmp_path: Path) -> None:
 def test_min_confidence_needs_scores(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="confidence"):
         CrownEvaluator(_config(tmp_path, min_confidence=0.3)).run()
+
+
+def test_classed_reference_ignores_zones_and_reports_confusion(tmp_path: Path) -> None:
+    """crowns_clean-style reference: centroids, ignore zones and class confusion."""
+    reference = tmp_path / "crowns_clean.gpkg"
+    gpd.GeoDataFrame(
+        {"label": ["holm_oak", "holm_oak", "olive", "ignore"]},
+        geometry=[
+            Point(X0 + 10, Y0 + 10).buffer(3),
+            Point(X0 + 30, Y0 + 30).buffer(3),
+            Point(X0 + 50, Y0 + 50).buffer(2),
+            box(X0 + 20, Y0 + 40, X0 + 40, Y0 + 60),
+        ],
+        crs=CRS,
+    ).to_file(reference, layer="crowns", driver="GPKG")
+    predictions = tmp_path / "pred.gpkg"
+    gpd.GeoDataFrame(
+        {"class_name": ["holm_oak", "olive", "olive", "holm_oak"]},
+        geometry=[
+            Point(X0 + 10.5, Y0 + 10).buffer(3),
+            Point(X0 + 30, Y0 + 30.5).buffer(3),
+            Point(X0 + 50, Y0 + 50).buffer(2),
+            Point(X0 + 30, Y0 + 50).buffer(3),  # inside the ignored zone
+        ],
+        crs=CRS,
+    ).to_file(predictions, driver="GPKG")
+    result = CrownEvaluator(
+        EvaluationConfig(
+            predictions_path=predictions,
+            reference_path=reference,
+            output_dir=tmp_path / "out",
+            reference_class_field="label",
+        )
+    ).run()
+    assert result.detection["true_positives"] == 3
+    assert result.detection["false_positives"] == 0  # the ignored zone is dropped
+    assert result.classes["matched"] == 3
+    assert result.classes["agreement"] == pytest.approx(2 / 3, abs=1e-3)
+    assert result.classes["confusion"]["holm_oak"] == {"holm_oak": 1, "olive": 1}

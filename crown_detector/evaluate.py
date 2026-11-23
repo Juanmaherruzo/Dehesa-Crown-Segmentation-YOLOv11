@@ -96,6 +96,13 @@ class EvaluationConfig:
             sweeping this on the validation split chooses the operating point
             without touching the test split.
         label: Free text stored in the report (e.g. the model name).
+        reference_class_field: When set, the reference is a crown layer with
+            a class column (e.g. ``crowns_clean.gpkg``, column ``label``):
+            the points are the crown centroids, crowns labelled
+            ``ignore_label`` are dropped and so is every prediction centred
+            inside them (that ground was never labelled), and matched pairs
+            give a class confusion table.
+        ignore_label: Class value of the crowns and zones left out.
     """
 
     predictions_path: Path
@@ -113,6 +120,8 @@ class EvaluationConfig:
     min_unit_area_ha: float = 0.5
     min_confidence: float = 0.0
     label: str = ""
+    reference_class_field: str | None = None
+    ignore_label: str = "ignore"
 
     def __post_init__(self) -> None:
         """Reject settings that cannot produce a sensible evaluation."""
@@ -148,6 +157,7 @@ class EvaluationReport:
     area_ha: float
     independent: bool
     provenance: dict[str, Any] = field(default_factory=dict)
+    classes: dict[str, Any] = field(default_factory=dict)
 
 
 def match_points(
@@ -304,6 +314,82 @@ class CrownEvaluator:
                 "Ignoring %d non-tree detections (e.g. shrub).", len(gdf) - len(trees)
             )
         return trees
+
+    def load_reference(
+        self,
+    ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, BaseGeometry | None]:
+        """Reference points and crowns, and the ground left out (if any).
+
+        Returns:
+            Points with ``tree_id`` and ``crown_d_m`` (and ``ref_class`` for a
+            classed reference), crowns with ``tree_id``, and the union of the
+            ignored crowns and zones, or ``None``.
+        """
+        cfg = self.config
+        if cfg.reference_class_field is None:
+            ref = gpd.read_file(cfg.reference_path, layer=cfg.reference_points_layer)
+            crowns = gpd.read_file(
+                cfg.reference_path, layer=cfg.reference_crowns_layer
+            ).to_crs(ref.crs)
+            return ref, crowns, None
+        crowns = gpd.read_file(cfg.reference_path, layer=cfg.reference_crowns_layer)
+        if cfg.reference_class_field not in crowns.columns:
+            raise ValueError(
+                f"Column {cfg.reference_class_field!r} not in {cfg.reference_path}"
+            )
+        label = crowns[cfg.reference_class_field].astype(str).to_numpy()
+        ignored = crowns.geometry.to_numpy()[label == cfg.ignore_label]
+        kept = crowns[label != cfg.ignore_label].reset_index(drop=True)
+        ids = np.arange(1, len(kept) + 1, dtype=np.int64)
+        classes = label[label != cfg.ignore_label]
+        points = gpd.GeoDataFrame(
+            {
+                "tree_id": ids,
+                "crown_d_m": equivalent_diameter(kept.geometry.area.to_numpy()),
+                "ref_class": classes,
+            },
+            geometry=kept.geometry.centroid,
+            crs=crowns.crs,
+        )
+        crown_layer = gpd.GeoDataFrame(
+            {"tree_id": ids, "ref_class": classes},
+            geometry=kept.geometry.to_numpy(),
+            crs=crowns.crs,
+        )
+        mask = shapely.union_all(ignored) if len(ignored) else None
+        logger.info(
+            "Reference: %d crowns, %d ignored crowns/zones left out",
+            len(kept),
+            len(ignored),
+        )
+        return points, crown_layer, mask
+
+    @staticmethod
+    def class_confusion(
+        matching: Matching,
+        pred_in: NDArray[np.bool_],
+        pred_classes: NDArray[Any] | None,
+        ref_classes: NDArray[Any] | None,
+    ) -> dict[str, Any]:
+        """Reference class against predicted class over matched pairs."""
+        if pred_classes is None or ref_classes is None:
+            return {}
+        pairs = (matching.pred_to_ref >= 0) & pred_in
+        if not pairs.any():
+            return {"matched": 0}
+        ref_of = ref_classes[matching.pred_to_ref[pairs]]
+        pred_of = pred_classes[pairs]
+        table = pd.crosstab(
+            pd.Series(ref_of, name="reference"), pd.Series(pred_of, name="predicted")
+        )
+        return {
+            "matched": int(pairs.sum()),
+            "agreement": round(float(np.mean(ref_of == pred_of)), 4),
+            "confusion": {
+                str(r): {str(c): int(v) for c, v in row.items()}
+                for r, row in table.iterrows()
+            },
+        }
 
     # -- metrics ------------------------------------------------------------
 
@@ -494,11 +580,11 @@ class CrownEvaluator:
     def run(self) -> EvaluationReport:
         """Score the predictions and write the report files."""
         cfg = self.config
-        ref = gpd.read_file(cfg.reference_path, layer=cfg.reference_points_layer)
-        ref_crowns = gpd.read_file(
-            cfg.reference_path, layer=cfg.reference_crowns_layer
-        ).to_crs(ref.crs)
+        ref, ref_crowns, ignored = self.load_reference()
         pred = self.load_predictions().to_crs(ref.crs)
+        if ignored is not None:
+            centred = shapely.within(pred.geometry.centroid.to_numpy(), ignored)
+            pred = pred[~np.asarray(centred)].reset_index(drop=True)
         area, tiles = self.load_area(tuple(ref.total_bounds))
 
         # Everything within reach of the area takes part in the matching.
@@ -542,6 +628,20 @@ class CrownEvaluator:
             offset=systematic_offset(pred_xy[pred_in], ref_xy, 3 * cfg.max_distance_m),
             area_ha=round(float(area.area) / 10_000, 3),
             independent=cfg.tiles_path is not None,
+            classes=self.class_confusion(
+                matching,
+                pred_in,
+                (
+                    pred["class_name"].astype(str).to_numpy()
+                    if "class_name" in pred.columns
+                    else None
+                ),
+                (
+                    ref["ref_class"].astype(str).to_numpy()
+                    if "ref_class" in ref.columns
+                    else None
+                ),
+            ),
             provenance={
                 "label": cfg.label,
                 "crown_detector_version": __version__,
@@ -655,6 +755,13 @@ class CrownEvaluator:
                 units["fcc_mae_pts"],
                 units["fcc_bias_pts"],
             )
+        if result.classes.get("matched"):
+            report.info(
+                "  Classes on %d matched pairs: agreement %s; %s",
+                result.classes["matched"],
+                result.classes["agreement"],
+                result.classes["confusion"],
+            )
         report.info("=" * 56)
 
 
@@ -682,6 +789,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-unit-area", type=float, default=0.5, help="ha")
     parser.add_argument("--min-confidence", type=float, default=0.0)
     parser.add_argument("--label", default="", help="Free text kept in the report")
+    parser.add_argument(
+        "--reference-class-field",
+        default=None,
+        help="Reference is a classed crown layer (e.g. crowns_clean.gpkg: label)",
+    )
+    parser.add_argument("--ignore-label", default="ignore")
     return parser
 
 
@@ -703,6 +816,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_unit_area_ha=args.min_unit_area,
         min_confidence=args.min_confidence,
         label=args.label,
+        reference_class_field=args.reference_class_field,
+        ignore_label=args.ignore_label,
     )
     CrownEvaluator(config).run()
     return 0

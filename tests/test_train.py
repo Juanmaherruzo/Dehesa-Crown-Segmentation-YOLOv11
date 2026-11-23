@@ -99,3 +99,43 @@ def test_cli_writes_a_cfg_without_training(tmp_path: Path) -> None:
 
 def test_cli_fails_cleanly_without_a_dataset(tmp_path: Path) -> None:
     assert main(["--data", str(tmp_path / "missing.yaml")]) == 1
+
+
+def test_cli_writes_a_colab_notebook(tmp_path: Path) -> None:
+    import ast
+    import json
+
+    out = tmp_path / "train.ipynb"
+    code = main(
+        [
+            "--data",
+            "/content/crowns_v2/data.yaml",
+            "--project",
+            "/content/runs",
+            "--name",
+            "crowns_v2_s1024",
+            "--imgsz",
+            "1024",
+            "--epochs",
+            "80",
+            "--write-notebook",
+            str(out),
+            "--dataset-sha256",
+            "ab" * 32,
+        ]
+    )
+    assert code == 0
+    notebook = json.loads(out.read_text(encoding="utf-8"))
+    assert notebook["nbformat"] == 4
+    cells = [
+        "".join(c["source"]) for c in notebook["cells"] if c["cell_type"] == "code"
+    ]
+    assert len(cells) == 4
+    for source in cells:
+        ast.parse(source)  # every cell is valid Python
+    prepare, train, monitor, test = cells
+    assert "'crowns_v2.zip'" in prepare and "ab" * 32 in prepare
+    assert "imgsz: 1024" in prepare and "max_det: 1500" in prepare
+    assert "yolo resume" in train and "start_new_session=True" in train
+    assert "EPOCHS = 80" in monitor and "weights/last.pt" in monitor
+    assert "split=test" in test and "imgsz=1024 max_det=1500" in test

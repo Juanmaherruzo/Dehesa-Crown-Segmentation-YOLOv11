@@ -12,7 +12,10 @@ The defaults differ from the Ultralytics ones where nadir imagery calls for it:
 
 ``--write-cfg`` writes the same arguments as an Ultralytics ``cfg`` file, so
 the run can be launched on a machine where this package is not installed
-(``yolo cfg=crowns.yaml data=... model=...``).
+(``yolo cfg=crowns.yaml data=... model=...``). ``--write-notebook`` embeds them
+in a ready-to-run Google Colab notebook (:mod:`crown_detector.colab`) that
+checks the dataset, trains in the background, mirrors checkpoints to Drive and
+resumes after a dropped runtime.
 """
 
 from __future__ import annotations
@@ -165,6 +168,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Write the arguments as an Ultralytics cfg file instead of training",
     )
+    parser.add_argument(
+        "--write-notebook",
+        type=Path,
+        default=None,
+        help="Write a ready-to-run Colab notebook instead of training",
+    )
+    parser.add_argument(
+        "--dataset-zip", default=None, help="Dataset zip name in Google Drive"
+    )
+    parser.add_argument("--dataset-sha256", default=None)
+    parser.add_argument("--dataset-drive-id", default=None)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = TrainConfig(
@@ -176,6 +190,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         overrides=_overrides(args),
     )
     try:
+        if args.write_notebook is not None:
+            from .colab import build_notebook, write_notebook
+
+            arguments = {"model": config.model, **config.arguments()}
+            zip_name = args.dataset_zip or f"{config.data.parent.name}.zip"
+            notebook = build_notebook(
+                to_yaml(arguments),
+                arguments,
+                zip_name,
+                args.dataset_sha256,
+                drive_file_id=args.dataset_drive_id,
+            )
+            write_notebook(args.write_notebook, notebook)
+            logger.info("Wrote %s (dataset %s)", args.write_notebook, zip_name)
+            return 0
         if args.write_cfg is not None:
             arguments = {"model": config.model, **config.arguments()}
             args.write_cfg.write_text(to_yaml(arguments), encoding="utf-8")
