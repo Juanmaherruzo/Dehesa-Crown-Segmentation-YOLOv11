@@ -359,7 +359,7 @@ class LidarLabelDatasetBuilder:
         if cfg.class_field not in crowns.columns:
             raise ValueError(f"class_field {cfg.class_field!r} not in the crowns layer")
         values = crowns[cfg.class_field].fillna(cfg.tree_class).astype(str)
-        values = values.where(values.str.len() > 0, cfg.tree_class)
+        values = pd.Series(values.where(values.str.len() > 0, cfg.tree_class))
         unknown = sorted(set(values) - set(TREE_CLASSES) - {IGNORE})
         if unknown:
             raise ValueError(f"unknown crown classes in {cfg.class_field!r}: {unknown}")

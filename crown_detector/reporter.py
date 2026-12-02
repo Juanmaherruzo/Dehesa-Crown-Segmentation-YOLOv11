@@ -30,7 +30,8 @@ def tree_mask(gdf: gpd.GeoDataFrame) -> pd.Series:
     """
     if "class_name" not in gdf.columns:
         return pd.Series(True, index=gdf.index)
-    return ~gdf["class_name"].isin(NON_TREE_CLASSES)
+    mask: pd.Series = ~gdf["class_name"].isin(NON_TREE_CLASSES)
+    return mask
 
 
 class InventoryReporter:

@@ -36,7 +36,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -284,7 +284,8 @@ def summarise(runs_dir: Path, primary: str = "map50") -> pd.DataFrame:
         raise ValueError(f"No finished <config>_fold<i> runs in {runs_dir}")
     per_run = pd.DataFrame(rows)
     stats = per_run.groupby("config")[list(METRIC_COLUMNS)].agg(["mean", "std"])
-    stats.columns = [f"{metric}_{stat}" for metric, stat in stats.columns]
+    flat = cast(list[tuple[str, str]], list(stats.columns))
+    stats.columns = [f"{metric}_{stat}" for metric, stat in flat]
     stats.insert(0, "folds", per_run.groupby("config")["fold"].nunique())
     return stats.sort_values(f"{primary}_mean", ascending=False).reset_index()
 
