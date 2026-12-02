@@ -4,6 +4,7 @@
 ![License](https://img.shields.io/badge/License-MIT-brightgreen)
 ![YOLOv11](https://img.shields.io/badge/YOLOv11-Ultralytics%208.4%2B-FF5A00)
 [![Dataset](https://img.shields.io/badge/Dataset-Annotation_station-8E3CF7)](https://github.com/Juanmaherruzo/annotation_station/tree/main)
+[![CI](https://github.com/Juanmaherruzo/Dehesa-Crown-Segmentation-YOLOv11/actions/workflows/ci.yml/badge.svg)](https://github.com/Juanmaherruzo/Dehesa-Crown-Segmentation-YOLOv11/actions/workflows/ci.yml)
 
 Instance segmentation of individual tree crowns in Mediterranean Dehesa ecosystems. Processes large aerial orthophotos tile-by-tile and exports georeferenced crown polygons to GeoPackage for direct use in QGIS or ArcGIS.
 
