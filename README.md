@@ -8,6 +8,10 @@
 
 Instance segmentation of individual tree crowns in Mediterranean Dehesa ecosystems. Processes large aerial orthophotos tile-by-tile and exports georeferenced crown polygons to GeoPackage for direct use in QGIS or ArcGIS.
 
+> **Work in progress — a better model is on the way.** A new model trained on a
+> larger LiDAR-labelled dataset of dehesas and olive groves, which also tells
+> holm oaks from olives, is being validated and will replace `models/best.pt`.
+
 ![Detected crowns overlaid on orthophoto in QGIS](Example_1.png)
 
 ---
